@@ -1,0 +1,45 @@
+groups:
+  - name: resiliq
+    rules:
+      - alert: ResiliQNoWorkers
+        expr: resiliq_workers_alive == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: No worker has a live heartbeat; jobs are not being processed.
+
+      - alert: ResiliQQueueBacklog
+        expr: resiliq_queue_depth{queue="ready"} > 1000
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $value }} jobs waiting; consider adding workers."
+
+      - alert: ResiliQWorkerLagHigh
+        expr: histogram_quantile(0.95, sum by (le) (rate(resiliq_worker_lag_seconds_bucket[5m]))) > 30
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: p95 time from job due to job started is above 30s.
+
+      - alert: ResiliQHighRetryRate
+        expr: >
+          sum(rate(resiliq_job_retries_total[5m]))
+            / clamp_min(sum(rate(resiliq_jobs_started_total[5m])), 1e-9) > 0.2
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: More than 20% of job attempts are failing and being retried.
+
+      - alert: ResiliQDeadLetters
+        expr: increase(resiliq_jobs_dead_total[10m]) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: Jobs were moved to the dead-letter queue; inspect GET /v1/dlq.
+
+      - alert: ResiliQCircuitOpen
+        expr: max by (type) (resiliq_circuit_open) == 1
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: "Circuit breaker open for job type {{ $labels.type }}: a dependency is failing."

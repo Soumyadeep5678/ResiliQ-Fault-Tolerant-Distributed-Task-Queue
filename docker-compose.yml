@@ -1,0 +1,71 @@
+x-app-env: &app-env
+  RESILIQ_DATABASE_URL: postgresql+asyncpg://resiliq:resiliq@postgres:5432/resiliq
+  RESILIQ_REDIS_URL: redis://redis:6379/0
+  RESILIQ_LOG_LEVEL: INFO
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: resiliq
+      POSTGRES_PASSWORD: resiliq
+      POSTGRES_DB: resiliq
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U resiliq"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  redis:
+    image: redis:7-alpine
+    # Append-only file: queued ids survive a Redis restart. (Even without it, the workers'
+    # orphan sweep re-enqueues jobs from PostgreSQL.)
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  api:
+    build: .
+    command: ["resiliq-api"]
+    environment: *app-env
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health/ready')"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  worker:
+    build: .
+    command: ["resiliq-worker"]
+    environment: *app-env
+    deploy:
+      replicas: 3
+    stop_grace_period: 35s   # longer than RESILIQ_SHUTDOWN_GRACE_SECONDS (30s)
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+
+  prometheus:
+    image: prom/prometheus:v2.53.0
+    volumes:
+      - ./deploy/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./deploy/alerts.yml:/etc/prometheus/alerts.yml:ro
+    ports:
+      - "9090:9090"
+    depends_on: [api, worker]
+
+volumes:
+  pgdata:
+  redisdata:

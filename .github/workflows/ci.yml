@@ -1,0 +1,69 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  unit:
+    name: tests (SQLite + fake Redis)
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+      - run: pip install -e ".[dev]"
+      - run: ruff check src tests scripts
+      - run: pytest -q
+
+  integration:
+    name: tests (PostgreSQL 16 + Redis 7)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: resiliq
+          POSTGRES_PASSWORD: resiliq
+          POSTGRES_DB: resiliq
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U resiliq" --health-interval 2s --health-timeout 3s --health-retries 30
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 2s --health-timeout 3s --health-retries 30
+    env:
+      RESILIQ_TEST_DATABASE_URL: postgresql+asyncpg://resiliq:resiliq@localhost:5432/resiliq
+      RESILIQ_TEST_REDIS_URL: redis://localhost:6379/0
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -e ".[dev]"
+      - run: pytest -q
+
+  docker:
+    name: docker compose smoke test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: docker compose up -d --build --wait
+      - run: |
+          curl -fsS localhost:8000/health/ready
+          curl -fsS -X POST localhost:8000/v1/jobs -H 'Content-Type: application/json' \
+            -d '{"type":"echo","payload":{"ci":true}}'
+      - name: chaos test (kill workers, verify zero lost jobs)
+        run: |
+          pip install httpx
+          python scripts/chaos.py --jobs 500 --kills 3 --interval 3
+      - if: failure()
+        run: docker compose logs --tail 200
